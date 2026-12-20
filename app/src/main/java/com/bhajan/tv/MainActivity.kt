@@ -3,6 +3,7 @@ package com.bhajan.tv
 import android.Manifest
 import android.app.Activity
 import android.content.ContentUris
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
@@ -11,6 +12,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -22,6 +24,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 
@@ -67,6 +70,8 @@ class MainActivity : Activity() {
         playerView = PlayerView(this).apply {
             useController = false
             setBackgroundColor(Color.BLACK)
+            // Keep the last frame on screen while the next video loads.
+            setKeepContentOnPlayerReset(true)
         }
         message = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -122,6 +127,17 @@ class MainActivity : Activity() {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        // Menu / Settings key opens the TV's settings (escape hatch when this app is the Home screen).
+        if (keyCode == KeyEvent.KEYCODE_MENU || keyCode == KeyEvent.KEYCODE_SETTINGS) {
+            try {
+                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (e: Exception) {
+                showLabel("Could not open Settings")
+            }
+            return true
+        }
+        // Back does nothing, so the app never closes by accident.
+        if (keyCode == KeyEvent.KEYCODE_BACK) return true
         val p = player ?: return super.onKeyDown(keyCode, event)
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_RIGHT,
@@ -164,7 +180,11 @@ class MainActivity : Activity() {
         }
         message.visibility = View.GONE
         releasePlayer()
-        val p = ExoPlayer.Builder(this).build()
+        // Start playing after a very small buffer so skipping feels quicker.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(2000, 10000, 500, 1000)
+            .build()
+        val p = ExoPlayer.Builder(this).setLoadControl(loadControl).build()
         p.repeatMode = Player.REPEAT_MODE_ALL
         p.shuffleModeEnabled = true
         p.setMediaItems(videos.map {
@@ -175,7 +195,13 @@ class MainActivity : Activity() {
         })
         p.addListener(object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                mediaItem?.mediaMetadata?.title?.let { showLabel(it.toString()) }
+                mediaItem?.mediaMetadata?.title?.let { showLabel("Loading... $it", 20_000) }
+            }
+
+            override fun onPlaybackStateChanged(state: Int) {
+                val title = p.mediaMetadata.title?.toString() ?: return
+                if (state == Player.STATE_BUFFERING) showLabel("Loading... $title", 20_000)
+                else if (state == Player.STATE_READY) showLabel(title, 4000)
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -220,11 +246,11 @@ class MainActivity : Activity() {
         return if (preferred.isNotEmpty()) preferred else found
     }
 
-    private fun showLabel(text: String) {
+    private fun showLabel(text: String, durationMs: Long = 4000) {
         label.text = text
         label.visibility = View.VISIBLE
         handler.removeCallbacks(hideLabel)
-        handler.postDelayed(hideLabel, 4000)
+        handler.postDelayed(hideLabel, durationMs)
     }
 
     private fun showMessage(text: String) {
